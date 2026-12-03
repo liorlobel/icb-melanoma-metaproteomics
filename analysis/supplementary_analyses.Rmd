@@ -147,15 +147,45 @@ fs  <- list.files(d, "^null_pitt_[0-9]+\\.rds$", full.names = TRUE)
 cat(sprintf("%d sets, %d draws\n", nrow(obs), length(fs)))
 nl <- do.call(rbind, lapply(fs, function(f) as.data.frame(readRDS(f))))
 
-## per-draw maximum |NES| across the whole space -> the Westfall-Young null
-mx <- vapply(split(abs(nl$NES), nl$draw), max, 0, USE.NAMES = FALSE)
-p_wy <- vapply(abs(obs$NES), function(o) (1 + sum(mx >= o)) / (1 + length(mx)), 0)
+## per-draw maximum |NES| across the whole space -> the Westfall-Young null.
+##
+## A set that cannot be scored in a draw carries NES = NA. MEASURED 3 Dec 2026 on
+## a 49-draw spread of nulls_pitt_full: 11 NA cells in 27,832 (0.04%), but they
+## fall in 3 of 49 draws (6%), because one NA anywhere poisons that draw's max.
+## The ten affected sets are the largest -- the global KEGG maps ko01100, ko01110,
+## ko01120, ko01130, ko01200 and the broad COG categories C, G and S -- where a
+## set covering nearly the whole ranked universe has no enrichment to compute.
+##
+## The original line was `max()` with no na.rm, so those draws gave NA and the
+## quantile() call below stopped the script outright (seen 13 Oct and 3 Dec).
+## analysis_v17.Rmd's stated convention is to report the correction BOTH ways,
+## so both are computed. PRIMARY is complete draws only: it takes the maximum
+## over the full space as the method intends, at the cost of the affected draws.
+## The available-sets variant keeps every draw but maximises over the sets that
+## scored, which understates the null max and is therefore anti-conservative --
+## it is reported as the sensitivity, not the headline.
+a_draw <- split(abs(nl$NES), nl$draw)
+n_cell_na <- sum(is.na(nl$NES))
+has_na    <- vapply(a_draw, function(x) any(is.na(x)), TRUE)
+mx_avail  <- vapply(a_draw, function(x)
+                      if (all(is.na(x))) NA_real_ else max(x, na.rm = TRUE), 0,
+                    USE.NAMES = FALSE)
+mx <- mx_avail[!has_na]                       # complete draws: the primary null
+cat(sprintf("unscoreable set-draw cells: %d of %d (%.3f%%)\n",
+            n_cell_na, nrow(nl), 100 * n_cell_na / nrow(nl)))
+cat(sprintf("draws with at least one: %d of %d (%.1f%%) -- dropped from the primary null\n",
+            sum(has_na), length(a_draw), 100 * mean(has_na)))
+if (!length(mx)) stop("every draw has an unscoreable set; no complete-draw null remains")
+p_wy      <- vapply(abs(obs$NES), function(o) (1 + sum(mx       >= o)) / (1 + length(mx)), 0)
+p_wy_all  <- vapply(abs(obs$NES), function(o) (1 + sum(mx_avail >= o, na.rm = TRUE)) /
+                                              (1 + sum(!is.na(mx_avail))), 0)
 p_set <- vapply(seq_len(nrow(obs)), function(i) {
   x <- nl$NES[nl$pathway == obs$pathway[i]]
   (1 + sum(abs(x) >= abs(obs$NES[i]), na.rm = TRUE)) / (1 + sum(!is.na(x)))
 }, 0)
 res <- data.frame(pathway = obs$pathway, size = obs$size, NES = obs$NES,
-                  p_set = p_set, q_bh_full = p.adjust(p_set, "BH"), p_wy = p_wy)
+                  p_set = p_set, q_bh_full = p.adjust(p_set, "BH"), p_wy = p_wy,
+                  p_wy_all_draws = p_wy_all)
 res <- res[order(res$p_set), ]
 cat(sprintf("\nnull max|NES| per draw: median %.2f, 95th pct %.2f, max %.2f\n",
             median(mx), quantile(mx, .95), max(mx)))
@@ -165,6 +195,10 @@ cat(sprintf("\nrank of reported:O by |NES| among %d sets: %d\n", nrow(res),
             which(order(-abs(res$NES)) == which(res$pathway == "reported:O"))))
 cat(sprintf("sets at BH q<0.10 over the full space: %d; at Westfall-Young p<0.05: %d\n",
             sum(res$q_bh_full < 0.10), sum(res$p_wy < 0.05)))
+cat(sprintf("  same count on the available-sets null (all draws kept): %d\n",
+            sum(res$p_wy_all_draws < 0.05)))
+if (!identical(sum(res$p_wy < 0.05), sum(res$p_wy_all_draws < 0.05)))
+  cat("  NOTE: the two multiplicity variants disagree on the count; report both.\n")
 
 o <- res[res$pathway == "reported:O", ]
 verdict <- if (o$p_wy < 0.05) "fwer" else if (o$q_bh_full < 0.10) "fdr" else "neither"
@@ -15948,4 +15982,522 @@ supp_save(fig, "S8_sheba_power", width_mm = 200, height_mm = 280)
 cat("\nDone. Source data:\n",
     "  ", file.path(SUPP_TABS_DIR, "S8_detectable_d.csv"), "\n",
     "  ", file.path(SUPP_TABS_DIR, "S8_pitt_sim.csv"), "\n", sep = "")
+```
+
+## B54 — acid suppression in the survival model
+
+acid suppression added to the time-to-event model, both fits on the same reduced sample
+
+Source: `B54_ppi_survival.R`
+
+```{r B54_ppi_survival, eval=FALSE}
+## B54 - acid suppression in the time-to-event model.
+##
+## The cross-sectional chaperone-share model carries an acid-suppression term
+## (Supplementary Results and Methods, where the adjustment RAISES the response
+## coefficient from -0.189 to -0.230). The time-to-event model did not. This
+## adds it, on the same reduced sample for both fits so the pair isolates the
+## adjustment rather than the patients lost to a missing medication record.
+##
+## HOW TO RUN  (this file only DEFINES a function; sourcing it does nothing else)
+## Call it from inside B18_survival.R, immediately after
+##     res <- do.call(rbind, Filter(Negate(is.null), out))
+## with
+##     ppi_cox_block(m, strat, SETS, share_of, MIN_EVENTS, paths$out_dir)
+##
+## `m` and `strat` are LOCAL to that function. This block therefore cannot run
+## at top level: there, `m` picks up whatever unrelated object happens to be in
+## the global environment, and an earlier version of this code failed with
+##     replacement has 0 rows, data has 5
+## for exactly that reason. The function checks its inputs and says so plainly
+## instead.
+##
+## READING, FIXED BEFORE RUNNING
+##   Acid suppression is recorded for 42 of the 55 analysed channels (17 on it,
+##   25 not). The 13 without a record are almost exactly the 13 with no
+##   progression-event data: 12 of the 13 overlap, and those are already outside
+##   the survival set for want of an event or a follow-up interval. Only one
+##   patient is both in the survival set and missing the record, and that patient
+##   carries an event. So the expected reduced fit is about n 40 with 24 events,
+##   against the full 41 and 25 -- ABOVE the pre-specified floor of
+##   MIN_EVENTS = 20, and interpretable.
+##   If the printed event count nonetheless comes in below 20, the hazard ratio
+##   is NOT interpretable by this project's own rule, and the honest report is
+##   "cannot be adjusted at this event count", not a null.
+## ---------------------------------------------------------------------------
+
+ppi_cox_block <- function(m, strat, SETS, share_of, MIN_EVENTS, out_dir,
+                          roster_path = NULL) {
+
+  ## ---- input checks, so a misuse fails readably ------------------------------
+  if (!is.data.frame(m))
+    stop("ppi_cox_block(): `m` is not a data frame (got ", class(m)[1],
+         "). This must be called from INSIDE B18_survival.R's function, after\n",
+         "  res <- do.call(rbind, Filter(Negate(is.null), out))\n",
+         "where `m` is the merged proteome/interval table. See the header.")
+  need <- c("sample", "time", "event")
+  miss <- setdiff(need, names(m))
+  if (length(miss))
+    stop("ppi_cox_block(): `m` lacks column(s): ", paste(miss, collapse = ", "),
+         ".\n  Columns present: ", paste(names(m), collapse = ", "))
+  if (!nrow(m)) { cat("\n[PPI] `m` has no rows; block skipped\n"); return(invisible(NULL)) }
+
+  if (is.null(roster_path))
+    roster_path <- file.path(out_dir, "B41_supp_tables",
+                             "supp_data_sample_metadata.csv")
+  if (!file.exists(roster_path)) {
+    cat("\n[PPI] roster not found at", roster_path, "- block skipped\n")
+    return(invisible(NULL))
+  }
+
+  ## ---- attach acid suppression from the deposited roster ---------------------
+  r <- utils::read.csv(roster_path, stringsAsFactors = FALSE,
+                       na.strings = c("NA", "N_A", ""))
+  r <- r[grepl("Pitt", r$cohort), , drop = FALSE]
+  yn <- function(x) {
+    v <- trimws(toupper(as.character(x)))
+    ifelse(v %in% c("1", "Y", "YES", "TRUE"), 1L,
+    ifelse(v %in% c("0", "N", "NO", "FALSE"), 0L, NA_integer_))
+  }
+  lut <- stats::setNames(as.character(r$PPI_H2RA), as.character(r$sample))
+  hit <- as.character(m$sample) %in% names(lut)
+  if (!any(hit))
+    stop("ppi_cox_block(): no sample id in `m` matches the roster.\n",
+         "  m$sample e.g.: ", paste(utils::head(m$sample, 3), collapse = ", "),
+         "\n  roster e.g.:   ", paste(utils::head(r$sample, 3), collapse = ", "))
+  m$ppi <- factor(yn(lut[as.character(m$sample)]))
+  ## Response arm, for the between-arm scaling below. Taken from the same
+  ## deposited roster, so the scale is not re-derived from a second source.
+  if ("response" %in% names(r)) {
+    rlut   <- stats::setNames(as.character(r$response), as.character(r$sample))
+    m$resp <- unname(rlut[as.character(m$sample)])
+  } else {
+    m$resp <- NA_character_
+  }
+
+  cat("\n==== (c) acid suppression in the Cox model ====\n")
+  cat(sprintf("channels %d | matched to roster %d | PPI recorded %d | on it %d | events (all) %d\n",
+              nrow(m), sum(hit), sum(!is.na(m$ppi)),
+              sum(m$ppi == 1, na.rm = TRUE), sum(m$event)))
+
+  mm <- m[!is.na(m$ppi), , drop = FALSE]
+  cat(sprintf("after requiring a PPI record: n %d, events %d%s\n",
+              nrow(mm), sum(mm$event),
+              if (sum(mm$event) < MIN_EVENTS)
+                sprintf("  *** BELOW the pre-specified floor of %d ***", MIN_EVENTS) else ""))
+  if (!nrow(mm) || nlevels(droplevels(mm$ppi)) < 2) {
+    cat("PPI has no variation among those with a record; no adjustment possible\n")
+    return(invisible(NULL))
+  }
+
+  fit1 <- function(dat, covar) {
+    rhs <- paste(c("y", covar, if (!is.null(strat)) sprintf("strata(%s)", strat)),
+                 collapse = " + ")
+    survival::coxph(stats::as.formula(paste("survival::Surv(time, event) ~", rhs)),
+                    data = dat)
+  }
+
+  cat(sprintf("\n%-34s %-5s %-6s %-22s %-9s %s\n",
+              "set / model", "n", "events", "HR per logit (95% CI)", "P", "PH P"))
+  for (nm in names(SETS)) {
+    obj <- SETS[[nm]]
+    if (!exists(obj)) { cat("  ", nm, ": ", obj, " not in the session\n", sep = ""); next }
+    sh <- share_of(get(obj))
+    for (tag in c("unadjusted (same n)", "+ acid suppression")) {
+      dat <- mm
+      dat$y <- stats::qlogis(pmin(pmax(sh[dat$sample], 1e-6), 1 - 1e-6))
+      cv  <- if (tag == "+ acid suppression") "ppi" else NULL
+      fit <- fit1(dat, cv); s <- summary(fit)
+      hr <- s$coefficients["y", "exp(coef)"]; p <- s$coefficients["y", "Pr(>|z|)"]
+      ci <- s$conf.int["y", c("lower .95", "upper .95")]
+      zp <- tryCatch(survival::cox.zph(fit)$table["y", "p"],
+                     error = function(e) NA_real_)
+      cat(sprintf("%-34s %-5d %-6d %5.2f (%.2f-%.2f)%8s %-9.4f %s\n",
+                  paste(nm, tag, sep = " / "), nrow(dat), sum(dat$event),
+                  hr, ci[1], ci[2], "", p,
+                  if (is.finite(zp)) sprintf("%.3f", zp) else "n/a"))
+    }
+  }
+
+  ## ---- the same two fits on the between-arm scale ----------------------------
+  ## B18b's rule: the per-logit-unit figure is true and misleading, because no
+  ## patient differs from another by a logit unit. The quotable number is the HR
+  ## per the observed between-arm difference in share. That difference is
+  ## recomputed HERE, on these same reduced rows, rather than borrowed from
+  ## B18b's full-cohort 0.1666 -- the subset is not the same patients.
+  ## Convention follows B18b: qlogis(median NR share) - qlogis(median R share).
+  if (all(is.na(mm$resp))) {
+    cat("\n[PPI] the roster carries no `response` column, so the between-arm\n",
+        "      scaling is unavailable; only the per-logit rows above are printed.\n", sep = "")
+  } else if (!all(c("NR", "R") %in% unique(mm$resp[!is.na(mm$resp)]))) {
+    cat("\n[PPI] one response arm is absent among the rows with a medication\n",
+        "      record, so no between-arm difference is defined here.\n", sep = "")
+  } else {
+    cat(sprintf("\n%-34s %-5s %-6s %-22s %-9s\n",
+                "set / model", "n", "events", "HR per arm diff (95% CI)", "P"))
+    for (nm in names(SETS)) {
+      obj <- SETS[[nm]]
+      if (!exists(obj)) next
+      sh <- share_of(get(obj))
+      y  <- stats::qlogis(pmin(pmax(sh[mm$sample], 1e-6), 1 - 1e-6))
+      d  <- stats::qlogis(stats::median(sh[mm$sample][mm$resp == "NR"])) -
+            stats::qlogis(stats::median(sh[mm$sample][mm$resp == "R"]))
+      for (tag in c("unadjusted (same n)", "+ acid suppression")) {
+        dat <- mm; dat$y <- y
+        fit <- fit1(dat, if (tag == "+ acid suppression") "ppi" else NULL)
+        s2  <- summary(fit)
+        b   <- s2$coefficients["y", "coef"]
+        se  <- s2$coefficients["y", "se(coef)"]
+        p   <- s2$coefficients["y", "Pr(>|z|)"]
+        cat(sprintf("%-34s %-5d %-6d %5.3f (%.3f-%.3f)%7s %-9.4f\n",
+                    paste(nm, tag, sep = " / "), nrow(dat), sum(dat$event),
+                    exp(b * d), exp((b - 1.96 * se) * d), exp((b + 1.96 * se) * d),
+                    "", p))
+      }
+      cat(sprintf("  arm difference used for %s: %.4f on the logit scale, on these %d rows\n",
+                  nm, d, nrow(mm)))
+    }
+    cat("  Quote these rows, not the per-logit ones. The P values are identical\n")
+    cat("  between the two tables: rescaling a coefficient cannot move its P.\n")
+  }
+
+  cat("\nRead the two rows for each set against EACH OTHER, not against the\n")
+  cat("full-cohort HR printed above: the unadjusted row is refitted on the same\n")
+  cat("reduced n, so any difference between the pair is the adjustment and not\n")
+  cat("the lost patients.\n")
+  invisible(NULL)
+}
+```
+
+## B55 — prevalence in the clade model
+
+cross-patient prevalence as a covariate on the genus-level clade gap
+
+Source: `B55_prevalence_clade.R`
+
+```{r B55_prevalence_clade, eval=FALSE}
+## B55 - cross-patient prevalence in the joint clade model.
+##
+## The joint model behind the clade gap carries clade membership and evidence
+## depth, but not how many patients carry a genus at all. A genus detected in
+## few patients has less room to covary across them, so prevalence is a
+## candidate explanation for the gap that depth does not cover. This adds it,
+## for both layers, and reports the clade coefficient under every specification.
+##
+## HOW TO RUN  (this file only DEFINES a function; sourcing it does nothing else)
+## analysis_v17.Rmd's genus-coupling chunk sources this file itself and assigns
+## the result back, because the function RETURNS the augmented table:
+##     gen_coupling <- prevalence_clade_block(gen_coupling, MGm, MPm, bact)
+## That assignment is what carries prev_mg and prev_mp out to the deposited
+## Supplementary Table 6; calling it for its printout alone would lose them.
+##
+## `bact` is defined TWICE in analysis_v17.Rmd -- once as a sample-level data
+## frame and once as the genus-level logical this function wants -- so the
+## function type-checks it rather than trusting the name.
+##
+## READING, FIXED BEFORE RUNNING
+##   If prevalence carries the gap, the clade coefficient falls toward zero when
+##   prevalence enters. If it does not, the coefficient holds. The direction of
+##   the prevalence difference between clades is worth reading separately: the
+##   objection assumes Bacteroidota are the sparser clade, and that is a claim
+##   about the data rather than a premise.
+## ---------------------------------------------------------------------------
+
+prevalence_clade_block <- function(gen_coupling, MGm, MPm, bact) {
+
+  ## ---- input checks, so a misuse fails readably ------------------------------
+  if (!is.data.frame(gen_coupling))
+    stop("prevalence_clade_block(): `gen_coupling` is not a data frame/tibble (got ",
+         class(gen_coupling)[1], "). Call this from INSIDE analysis_v17.Rmd's\n",
+         "  genus-coupling chunk, after `gen_depth_terms <<- coef(summary(fit))`.")
+  need <- c("genus", "phylum", "rho_clr", "psm")
+  miss <- setdiff(need, names(gen_coupling))
+  if (length(miss))
+    stop("prevalence_clade_block(): `gen_coupling` lacks column(s): ",
+         paste(miss, collapse = ", "), ".\n  Present: ",
+         paste(names(gen_coupling), collapse = ", "))
+  if (!is.logical(bact) || length(bact) != nrow(gen_coupling))
+    stop("prevalence_clade_block(): `bact` must be a logical vector of length ",
+         nrow(gen_coupling), " (one per genus); got ", class(bact)[1],
+         " of length ", length(bact), ".\n",
+         "  NOTE analysis_v17.Rmd defines `bact` twice - a sample-level data frame\n",
+         "  around line 4381, and the genus-level logical around line 5814. This\n",
+         "  block needs the second. Run it inside that chunk, not at top level.")
+  for (nmm in c("MGm", "MPm")) {
+    M <- get(nmm)
+    if (is.null(dim(M)) || is.null(colnames(M)))
+      stop("prevalence_clade_block(): `", nmm, "` must be a matrix with genus colnames.")
+    gone <- setdiff(gen_coupling$genus, colnames(M))
+    if (length(gone))
+      stop("prevalence_clade_block(): ", length(gone), " genus/genera missing from `",
+           nmm, "`, e.g. ", paste(utils::head(gone, 3), collapse = ", "))
+  }
+
+  cat("\n[2b] cross-patient prevalence as a covariate (cross-patient prevalence)\n")
+  gen_coupling$prev_mg <- vapply(gen_coupling$genus,
+                                 function(g) mean(MGm[, g] > 0), 0)
+  gen_coupling$prev_mp <- vapply(gen_coupling$genus,
+                                 function(g) mean(MPm[, g] > 0), 0)
+
+  cat("   prevalence by clade (median, range):\n")
+  for (lab in c("Bacteroidota", "other")) {
+    k <- if (lab == "Bacteroidota") bact else !bact
+    cat(sprintf("     %-13s MG %.2f (%.2f-%.2f)   MP %.2f (%.2f-%.2f)   n = %d\n", lab,
+                stats::median(gen_coupling$prev_mg[k]), min(gen_coupling$prev_mg[k]),
+                max(gen_coupling$prev_mg[k]),
+                stats::median(gen_coupling$prev_mp[k]), min(gen_coupling$prev_mp[k]),
+                max(gen_coupling$prev_mp[k]), sum(k)))
+  }
+  cat(sprintf("   Spearman(rho_clr, prev_mg) = %.3f ; (rho_clr, prev_mp) = %.3f\n",
+              stats::cor(gen_coupling$rho_clr, gen_coupling$prev_mg, method = "spearman"),
+              stats::cor(gen_coupling$rho_clr, gen_coupling$prev_mp, method = "spearman")))
+
+  models <- list(
+    "depth + clade (published)"          = rho_clr ~ log10(psm) + I(phylum == "Bacteroidota"),
+    "depth + prev_mg + clade"            = rho_clr ~ log10(psm) + prev_mg + I(phylum == "Bacteroidota"),
+    "depth + prev_mp + clade"            = rho_clr ~ log10(psm) + prev_mp + I(phylum == "Bacteroidota"),
+    "depth + prev_mg + prev_mp + clade"  = rho_clr ~ log10(psm) + prev_mg + prev_mp + I(phylum == "Bacteroidota"),
+    "prev_mg + clade (no depth)"         = rho_clr ~ prev_mg + I(phylum == "Bacteroidota"))
+  cat("\n   clade coefficient under each specification (n = ", nrow(gen_coupling),
+      " genera):\n", sep = "")
+  cat(sprintf("     %-36s %9s %9s %8s %6s\n", "model", "clade", "SE", "P", "adjR2"))
+  for (nm in names(models)) {
+    f <- stats::lm(models[[nm]], data = gen_coupling); s <- stats::coef(summary(f))
+    k <- grep("Bacteroidota", rownames(s), fixed = TRUE)
+    cat(sprintf("     %-36s %9.4f %9.4f %8.4f %6.3f\n", nm,
+                s[k, 1], s[k, 2], s[k, 4], summary(f)$adj.r.squared))
+  }
+
+  ## The overlap the objection names, as a number rather than an impression.
+  bt_max <- max(gen_coupling$rho_clr[bact])
+  below  <- sum(gen_coupling$rho_clr[!bact] <= bt_max)
+  cat(sprintf("\n   overlap: highest Bacteroidota rho_clr = %.3f (%s); %d of %d non-Bacteroidota genera at or below it\n",
+              bt_max, gen_coupling$genus[bact][which.max(gen_coupling$rho_clr[bact])],
+              below, sum(!bact)))
+
+  ## Leave-one-out on the Bacteroidota side - the gap's carrier is five genera.
+  gap <- function(keep) stats::median(gen_coupling$rho_clr[!bact]) -
+                        stats::median(gen_coupling$rho_clr[bact][keep])
+  cat("\n   leave-one-out on the ", sum(bact), " Bacteroidota genera:\n", sep = "")
+  cat(sprintf("     %-22s %8s\n", "dropped", "gap"))
+  cat(sprintf("     %-22s %8.4f\n", "(none)", gap(rep(TRUE, sum(bact)))))
+  for (i in seq_len(sum(bact)))
+    cat(sprintf("     %-22s %8.4f\n", gen_coupling$genus[bact][i],
+                gap(seq_len(sum(bact)) != i)))
+
+  invisible(gen_coupling)
+}
+```
+
+## B56 — histology restrictions
+
+the uveal/mucosal and cutaneous-only restrictions, with their permutation and parametric P values
+
+Source: `B56_histology_sensitivity.R`
+
+```{r B56_histology_sensitivity, eval=FALSE}
+## B56 - the histology restrictions.
+##
+## The Methods report that removing the uveal, conjunctival and mucosal patients
+## -- all of them non-responders, so a group that could in principle have
+## manufactured the response difference -- leaves both share differences intact
+## and slightly larger, as does restricting to the cutaneous patients. Those
+## four statistics previously had no generating code. This is it.
+##
+## Nothing here is new. It calls the SAME within-plex label permutation the
+## paper reports everywhere else -- qlogis(frac) ~ Mixture + resp, resp permuted
+## within Mixture -- on two subsets of the analysed channels. The machinery is a
+## copy of analysis_v17.Rmd's perm_share(), deliberately not a reimplementation,
+## so a difference in the output is a difference in the data.
+##
+## HOW TO RUN  (this file only DEFINES a function; sourcing it does nothing else)
+## After analysis_v17.Rmd has built OP, chap_new and ribo_new:
+##     histology_block(OP, chap_frac_of, chap_new, ribo_new, RESP_LEVELS,
+##                     paths$out_dir, B = 1e5L)
+##
+## The two restrictions are NOT complements of each other, and that is not an
+## error: 12 of the 55 channels have no recorded histology. Dropping the seven
+## non-cutaneous leaves 48; keeping only the cutaneous leaves 36.
+##
+## WHY B MATTERS HERE. The permutation P depends on the draw stream, which
+## depends on row order. At B = 1e4 the Monte Carlo interval on a P near 0.04 is
+## about 0.004 wide, which is too coarse to tell one test from another; at
+## B = 1e5 it narrows to about 0.001. The block prints that interval, and the
+## parametric P beside it, because the parametric P is a deterministic function
+## of the fit and cannot move between runs. Reporting both is what established
+## that four values once carried in the Methods were parametric rather than
+## permutation P values.
+##
+## READING, FIXED BEFORE RUNNING
+##   A coefficient that stays negative and of similar size on both subsets
+##   supports the sentence. A coefficient that collapses on the cutaneous-only
+##   subset would mean the opposite, and would have to be reported as such.
+##   P values on 36 to 48 channels are not the test; the sign and the size are.
+## ---------------------------------------------------------------------------
+
+histology_block <- function(OP, chap_frac_of, chap_new, ribo_new, RESP_LEVELS,
+                            out_dir, roster_path = NULL, B = 10000L) {
+
+  ## ---- input checks, so a misuse fails readably ------------------------------
+  if (!is.function(chap_frac_of))
+    stop("histology_block(): `chap_frac_of` is not a function. Call this from a\n",
+         "  session where analysis_v17.Rmd has defined it.")
+  for (nm in c("chap_new", "ribo_new"))
+    if (!length(get(nm)))
+      stop("histology_block(): `", nm, "` is empty; the protein sets are not built yet.")
+  if (!is.character(RESP_LEVELS) || length(RESP_LEVELS) != 2L)
+    stop("histology_block(): `RESP_LEVELS` must be the two response levels.")
+
+  if (is.null(roster_path))
+    roster_path <- file.path(out_dir, "B41_supp_tables",
+                             "supp_data_sample_metadata.csv")
+  if (!file.exists(roster_path)) {
+    cat("\n[HIST] roster not found at", roster_path, "- block skipped\n")
+    return(invisible(NULL))
+  }
+
+  ## ---- the share frame, exactly as perm_share()'s caller builds it -----------
+  frame_of <- function(prots, label) {
+    d <- chap_frac_of(OP, prots)
+    data.frame(sample  = as.character(d$sample),
+               Mixture = droplevels(factor(d$Mixture)),
+               resp    = factor(as.character(d$resp), levels = RESP_LEVELS),
+               frac    = as.numeric(d$frac),
+               set     = label, stringsAsFactors = FALSE)
+  }
+
+  ## ---- histology from the deposited roster -----------------------------------
+  r <- utils::read.csv(roster_path, stringsAsFactors = FALSE,
+                       na.strings = c("NA", "N_A", ""))
+  r <- r[grepl("Pitt", r$cohort), , drop = FALSE]
+  if (!"Histology" %in% names(r)) {
+    cat("\n[HIST] the roster carries no `Histology` column - block skipped\n")
+    return(invisible(NULL))
+  }
+  ## B40_table1.R's own mapping: bare MELANOMA is cutaneous; choroidal and
+  ## conjunctival are the uveal/ocular group; mucosal is its own.
+  h  <- toupper(trimws(r$Histology))
+  grp <- ifelse(is.na(h) | h == "", NA_character_,
+         ifelse(h == "MELANOMA", "cutaneous",
+         ifelse(grepl("MUCOSAL", h), "mucosal",
+         ifelse(grepl("CHOROIDAL|UVEAL|CONJUNCTIV", h), "uveal_conjunctival",
+                "OTHER"))))
+  if (any(grp == "OTHER", na.rm = TRUE)) {
+    cat("\n[HIST] unmapped histology value(s), so the groups are not trustworthy:\n  ",
+        paste(unique(h[grp == "OTHER" & !is.na(grp)]), collapse = ", "), "\n", sep = "")
+    return(invisible(NULL))
+  }
+  hlut <- stats::setNames(grp, as.character(r$sample))
+
+  cat("\n==== (e) histology restrictions, recomputed ====\n")
+  cat("roster:", roster_path, "\n")
+  tb <- table(ifelse(is.na(grp), "(not recorded)", grp), r$response)
+  cat("\nhistology by arm, all analysed channels:\n")
+  print(tb)
+
+  ## ---- the permutation, copied from analysis_v17.Rmd perm_share() ------------
+  perm_share <- function(d, seed = 7401L) {
+    d <- d[d$frac > 0 & d$frac < 1, , drop = FALSE]
+    d <- droplevels(d)
+    if (nlevels(d$resp) < 2L || nlevels(d$Mixture) < 1L) return(NULL)
+    full <- stats::lm(stats::qlogis(frac) ~ Mixture + resp, d)
+    obs  <- coef(full)[["respR"]]
+    set.seed(seed)
+    nl <- replicate(B, {
+      rp <- factor(stats::ave(as.character(d$resp), d$Mixture, FUN = sample),
+                   levels = RESP_LEVELS)
+      coef(stats::lm(stats::qlogis(d$frac) ~ d$Mixture + rp))[["rpR"]] })
+    ex <- sum(abs(nl) >= abs(obs))
+    ## The permutation P depends on the draw stream, which depends on row order.
+    ## Two faithful implementations of the same test give two independent
+    ## estimates of the same p, and near 0.05 they can land on opposite sides of
+    ## it. So report the Monte Carlo interval on the P, and the parametric P,
+    ## which is a deterministic function of the fit and cannot move between runs.
+    ci <- stats::binom.test(ex, B)$conf.int
+    pp <- coef(summary(full))["respR", 4]
+    list(n = nrow(d), nNR = sum(d$resp == "NR"), nR = sum(d$resp == "R"),
+         plexes = nlevels(d$Mixture), resp = obs, p = (1 + ex) / (1 + B),
+         mc_lo = ci[1], mc_hi = ci[2], p_param = pp, B = B)
+  }
+
+  SUBSETS <- list(
+    "all analysed channels"        = function(g) rep(TRUE, length(g)),
+    "excluding non-cutaneous"      = function(g) is.na(g) | g == "cutaneous",
+    "cutaneous only"               = function(g) !is.na(g) & g == "cutaneous")
+
+  cat(sprintf("\n%-26s %-11s %-4s %-6s %-5s %-9s %-8s %-18s %s\n",
+              "subset", "set", "n", "NR/R", "plex", "resp coef", "P (perm)",
+              "MC 95% on that P", "P (parametric)"))
+  out <- list()
+  for (sub in names(SUBSETS)) {
+    for (lab in c("chaperone", "ribosomal")) {
+      d <- frame_of(if (lab == "chaperone") chap_new else ribo_new, lab)
+      g <- hlut[d$sample]
+      d <- d[SUBSETS[[sub]](g), , drop = FALSE]
+      s <- perm_share(d)
+      if (is.null(s)) {
+        cat(sprintf("%-26s %-22s  one arm or one plex only; not estimable\n", sub, lab))
+        next
+      }
+      cat(sprintf("%-26s %-11s %-4d %-6s %-5d %-9.4f %-8.4f %-18s %.4f%s\n",
+                  sub, lab, s$n, paste0(s$nNR, "/", s$nR), s$plexes, s$resp, s$p,
+                  sprintf("%.4f-%.4f", s$mc_lo, s$mc_hi), s$p_param,
+                  if (s$mc_lo < 0.05 && s$mc_hi > 0.05) "  <-- STRADDLES 0.05" else ""))
+      out[[paste(sub, lab)]] <- s
+    }
+  }
+
+  ## ---- loud comparison against what v28 prints -------------------------------
+  WAS <- list("excluding non-cutaneous chaperone" = c(-0.220, 0.021),
+              "excluding non-cutaneous ribosomal" = c(-0.179, 0.032),
+              "cutaneous only chaperone"          = c(-0.263, 0.039),
+              "cutaneous only ribosomal"          = c(-0.232, 0.042))
+  cat("\n---- against the four values v28 prints ----\n")
+  for (k in names(WAS)) {
+    s <- out[[k]]
+    if (is.null(s)) { cat(sprintf("  %-36s not estimable now\n", k)); next }
+    ## WHICH TEST produced the published number? Comparing it against this run's
+    ## own MC interval answers the wrong question -- that interval measures only
+    ## this run's precision, not whether the published value came from the same
+    ## test. So ask the question directly: does the published P match the
+    ## permutation P (within this run's MC interval, which at large B is tight)
+    ## or the parametric P (to the precision the paper prints)?
+    coef_moved <- abs(s$resp - WAS[[k]][1]) > 0.0015
+    ## The paper prints these to 3 decimals, so a half-unit in the last place is
+    ## 0.0005 -- but a value sitting exactly on that boundary (0.0385 printed as
+    ## 0.039) then falls through as "NEITHER". Widened to 0.00075, still far
+    ## inside the gap to the permutation P, which was >= 0.0019 in every cell.
+    tol        <- 0.75 * 10^(-3)
+    is_perm    <- WAS[[k]][2] >= s$mc_lo - tol && WAS[[k]][2] <= s$mc_hi + tol
+    is_param   <- abs(WAS[[k]][2] - s$p_param) <= tol
+    verdict <- if (coef_moved)
+        "<-- COEFFICIENT MOVED: the data changed, rewrite the sentence"
+      else if (is_perm && !is_param) "published P is the PERMUTATION P; consistent"
+      else if (is_param && !is_perm)
+        "<-- published P is the PARAMETRIC P, not the permutation one"
+      else if (is_param && is_perm)   "the two tests agree here; provenance undetermined"
+      else "<-- published P matches NEITHER test; provenance unknown"
+    cat(sprintf("  %-36s v28 %.3f / %.3f   perm %.4f (%.4f-%.4f)  param %.4f  %s\n", k,
+                WAS[[k]][1], WAS[[k]][2], s$p, s$mc_lo, s$mc_hi, s$p_param, verdict))
+  }
+  cat("\nAlso check the count in the sentence: it says 35 cutaneous patients.\n")
+  if (!is.null(out[["cutaneous only chaperone"]]))
+    cat(sprintf("  this run has %d cutaneous channels (%s NR/R).\n",
+                out[["cutaneous only chaperone"]]$n,
+                paste0(out[["cutaneous only chaperone"]]$nNR, "/",
+                       out[["cutaneous only chaperone"]]$nR)))
+  cat("The seven non-cutaneous patients being all non-responders is what the\n")
+  cat("sentence turns on; the table above is where to check it.\n")
+  cat("\nIf a coefficient is identical to v28 but its P is not, the data did NOT\n")
+  cat("change -- so the question is which TEST the published number came from,\n")
+  cat("not whether the data moved. Run at B = 1e5 or more: the MC interval on\n")
+  cat("the permutation P then narrows to about 0.001, and the verdict column\n")
+  cat("above can tell the two tests apart. 3 Dec 2026, at B = 1e5: all four of\n")
+  cat("v28's histology statistics matched the PARAMETRIC column and none matched\n")
+  cat("the permutation one, while both all-55 anchors matched the permutation P.\n")
+  cat("Quote the permutation P, which is the test the Methods and the SI describe\n")
+  cat("for every other share comparison in the paper.\n")
+
+  invisible(out)
+}
 ```

@@ -16,7 +16,7 @@ proceeded.
 | `analysis/analysis_v17.Rmd` | the main analysis; produces the numbers reported in the paper |
 | `analysis/01_metagenomics_Sheba_Pitt.Rmd` | metagenome processing: metadata, microtable construction, filtering, QC |
 | `analysis/02_metaproteomics_Sheba_Pitt.Rmd` | metaproteome processing: FragPipe ingest, summarization, per- and cross-cohort DA, Unipept taxonomy |
-| `analysis/supplementary_analyses.Rmd` | 60 standalone briefs — robustness checks, controls, replications, reviewer questions |
+| `analysis/supplementary_analyses.Rmd` | 63 standalone briefs — robustness checks, controls, replications, reviewer questions |
 | `figures/figures_v2.Rmd` | figure generation |
 | `prespec/` | the six pre-specification records, each fixing an analysis and its reading before that analysis was run |
 | `tools/record_environment.R` | writes `package_versions.csv` and `sessionInfo.txt` for the 58 packages the documents use, and `renv.lock` for those plus their full dependency tree |
@@ -77,7 +77,7 @@ Two of the five render on a machine with neither the packages nor the data,
 and both were rendered that way to check it. `analysis_v17.Rmd` does because
 `RUN <- FALSE` sets `eval` for every chunk and each inline value falls back to
 the figure recorded beside it, so the narrative renders with the numbers it was
-written against. `supplementary_analyses.Rmd` does because all 60 chunks are
+written against. `supplementary_analyses.Rmd` does because all 63 chunks are
 `eval=FALSE`.
 
 The other three evaluate on render by design and need the packages and the
@@ -171,18 +171,18 @@ figure.
 
 ### The briefs do not knit in sequence
 
-`supplementary_analyses.Rmd` collects 60 analyses that were each written and run
+`supplementary_analyses.Rmd` collects 63 analyses that were each written and run
 as an independent script. They are not a pipeline, several are alternatives to
 one another, and each needs its own inputs. Every chunk is therefore
-`eval=FALSE` — verified, all 60. Chunks are named after their source scripts.
+`eval=FALSE` — verified, all 63. Chunks are named after their source scripts.
 
-`knitr::purl(..., documentation = 0)` gives you one 15,416-line file with no
+`knitr::purl(..., documentation = 0)` gives you one 15,944-line file with no
 chunk markers in it, which is not what you want. Either keep the markers:
 
 ```r
 knitr::purl("analysis/supplementary_analyses.Rmd", documentation = 1)
-# 15,536 lines, with a `## ----B12_sheba_coupling, eval=FALSE----` line
-# at the head of each of the 60 briefs
+# 16,070 lines, with a `## ----B12_sheba_coupling, eval=FALSE----` line
+# at the head of each of the 63 briefs
 ```
 
 or split them into one runnable file per brief:
@@ -199,13 +199,14 @@ for (s in open) {
 }
 ```
 
-That writes 60 files: 57 B-numbered, `B1_full_space_prep.R` through
-`B53_stability_class.R`, and three that are not — `C1d_build_OP_new.R`,
+That writes 63 files: 60 B-numbered, `B1_full_space_prep.R` through
+`B56_histology_sensitivity.R`, and three that are not — `C1d_build_OP_new.R`,
 `C2_rescore_clade.R` and `S8_sheba_power.R`. Both routes were run against this
 repository and every file they produce parses.
 
-44 of the 60 are the script as it was run. Sixteen carry changes made for this
-deposit and nothing else.
+43 of the 63 are the script as it was run. Twenty carry changes made for this
+deposit; nineteen of those change no computation, and the twentieth is a fix
+described at the end of this section.
 
 Eight are corrections: dead or machine-specific paths rewritten to environment
 variables (`B20`, `B30_elinav_ingest`, `B30_elinav_run`, `B30_elinav_UC_run`,
@@ -219,7 +220,29 @@ computing one (`B12_sheba_coupling`, `B13b_sheba_family`,
 `B13c_sheba_family_sweep`, `B24_leading_edge`, `B26_rank_concordance`,
 `B27_what_leads`, `B42_sheba_share`, `B47_sheba_species`) — see below.
 
-No computation was changed in any of the sixteen.
+Three are new in version 1.1.0 — `B54_ppi_survival`, `B55_prevalence_clade` and
+`B56_histology_sensitivity`. Each is the function as it was run, with its header
+rewritten for this deposit: the working copies are named for the review point
+that prompted them and refer to that correspondence, which is not what a reader
+of the archive needs. `B56` supplies the generating code for the two histology
+restrictions reported in Methods, which earlier versions of this deposit did
+not carry.
+
+No computation was changed in any of those nineteen.
+
+The twentieth does change computation, and is the one change here that alters a
+result rather than a path or a printout. `B1b_full_space_score` took the
+per-draw maximum with `max()` and no `na.rm`. A set that cannot be scored in a
+draw carries `NES = NA`, and one such cell poisons that draw's maximum, so the
+Westfall-Young null came back with `NA` entries and the script stopped. Measured
+on a 49-draw spread: 11 `NA` cells in 27,832 (0.04%), falling in 3 of 49 draws
+(6%), in the largest sets — the global KEGG maps and the broad COG categories,
+where a set covering nearly the whole ranked universe has no enrichment to
+compute. It now reports the correction BOTH ways, which is the convention
+`analysis_v17.Rmd` states: over complete draws as the primary, and over the sets
+that scored as an anti-conservative sensitivity. **Versions 1.0.0 and 1.0.1 of
+this deposit ship the failing form**; they remain retrievable under their own
+DOIs and are not corrigible.
 
 ## What the prose is, and is not
 

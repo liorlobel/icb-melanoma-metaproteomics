@@ -5926,6 +5926,24 @@ local({
   cat(sprintf("    Spearman(rho_clr, log10 PSM rows) = %.3f over %d genera\n",
               cor(gen_coupling$rho_clr, log10(gen_coupling$psm), method = "spearman"), nrow(gen_coupling)))
 
+  ## ---- 2b. cross-patient prevalence as a covariate -----------------------------
+  ## Defined in B55_prevalence_clade.R (brief B55 of supplementary_analyses.Rmd;
+  ## the purl recipe in the README writes it to briefs/B55_prevalence_clade.R).
+  ## Sourced here rather than assumed to be loaded, because the runner starts a
+  ## fresh Rscript process. It RETURNS the augmented table, so the result is
+  ## ASSIGNED: that assignment is what carries prev_mg and prev_mp out to
+  ## Supplementary Table 6, and calling it for its printout alone would lose them.
+  if (!exists("prevalence_clade_block")) {
+    .pd <- if (requireNamespace("here", quietly = TRUE))
+             here::here("B55_prevalence_clade.R") else "B55_prevalence_clade.R"
+    if (file.exists(.pd)) source(.pd)
+  }
+  if (exists("prevalence_clade_block") && is.function(prevalence_clade_block)) {
+    gen_coupling <- prevalence_clade_block(gen_coupling, MGm, MPm, bact)
+  } else {
+    cat("\n[2b] prevalence_clade_block() not available; skipped\n")
+  }
+
   ## ---- 3. rarefaction: Bacillota cut down to Bacteroidota evidence -------------
   target <- round(median(gen_coupling$psm[bact]))
   rich   <- gen_coupling$genus[!bact & gen_coupling$psm > 2 * target]
