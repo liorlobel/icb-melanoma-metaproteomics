@@ -230,6 +230,176 @@ cat("\n---- the reading, fixed before the result was seen ----\n", READ[[verdict
 write.csv(res, file.path(d, "full_space_scored.csv"), row.names = FALSE)
 ```
 
+## B1c — minimum-p family-wise correction
+
+the Westfall-Young procedure the paper actually reports, validated against the deposited scoring table
+
+Source: `B1c_minimum_p_fwer.R`
+
+```{r B1c_minimum_p_fwer, eval=FALSE}
+## ============================================================================
+## B1c — the minimum-p Westfall-Young family-wise correction
+## ============================================================================
+##
+## WHY THIS EXISTS. The family-wise value the paper reports is the single-step
+## minimum-p Westfall-Young p over all 568 surveyed sets. B1b computes the
+## MAXIMUM-STATISTIC form, which is given for audit only and is a different
+## number: on this family, minimum-p gives 0.875 and 0.882 for the two chaperone
+## sets where maximum-statistic gives 0.112 and 0.089. Anyone reading B1b's log
+## will reach for the 0.089 -- it sits under a column headed `p_wy` -- and it is
+## not the paper's statistic. Until now the reported procedure existed only in
+## the 17 Oct scoring table and in no code in this repository.
+##
+## THE PROCEDURE, as the deposit's README states it. Within each permutation,
+## every set's statistic is converted to a p-value against that set's OWN
+## permutation null, and the smallest such p in that permutation is recorded.
+## A set's family-wise p is the proportion of permutations whose smallest p is
+## at least as extreme as the set's own observed p.
+##
+## WHAT IS NOT PINNED DOWN BY THAT SENTENCE, and why this script tries both.
+## Converting a draw's statistic to a p against the null it is itself part of
+## admits two conventions:
+##     A   p = cnt / n
+##     C   p = (1 + cnt) / (1 + n)
+## where cnt = #{draws whose |NES| >= this draw's |NES|}, counting the draw
+## itself, and n = the draws in which that set was scoreable. (A leave-one-out
+## form with the add-one correction is algebraically identical to A, so there
+## are two candidates, not three.) The outer count admits two more: excluding
+## draws whose minimum ties the observed p, which the README says the reported
+## columns do, or including them, which is what the `_tiecount` columns are.
+##
+## So four combinations are computed and ALL FOUR are checked against the
+## deposited table. Exactly one should reproduce it. The script says which, and
+## refuses to write anything if none does -- a near miss is not a match, and a
+## procedure that cannot reproduce the published column is the wrong procedure.
+##
+## USAGE
+##   Rscript B1c_minimum_p_fwer.R <null dir> [<deposited setscores csv>]
+## e.g.
+##   Rscript B1c_minimum_p_fwer.R final_run/nulls_pitt_full \
+##           "../../Papers/In_prep/ICB_melanoma_metaproteomics/setscores_568_deposit_2026-10-17.csv"
+##
+## Memory: the |NES| matrix is draws x sets, about 45 MB at 10,000 x 568.
+## ============================================================================
+
+args <- commandArgs(TRUE)
+d    <- args[1]
+if (is.na(d)) stop("usage: B1c_minimum_p_fwer.R <null dir> [<deposited csv>]")
+dep  <- if (length(args) >= 2) args[2] else NA_character_
+
+obs <- as.data.frame(readRDS(file.path(d, "observed_pitt.rds")))
+fs  <- list.files(d, "^null_pitt_[0-9]+\\.rds$", full.names = TRUE)
+cat(sprintf("%d sets observed, %d null draws\n", nrow(obs), length(fs)))
+nl <- do.call(rbind, lapply(fs, function(f) as.data.frame(readRDS(f))))
+
+## ---- the |NES| matrix, draws x sets ---------------------------------------
+sets  <- obs$pathway
+draws <- sort(unique(nl$draw))
+B     <- length(draws)
+M <- matrix(NA_real_, nrow = B, ncol = length(sets),
+            dimnames = list(NULL, sets))
+M[cbind(match(nl$draw, draws), match(nl$pathway, sets))] <- abs(nl$NES)
+n_scoreable <- colSums(!is.na(M))
+cat(sprintf("matrix %d x %d | scoreable draws per set: median %d, min %d\n",
+            nrow(M), ncol(M), stats::median(n_scoreable), min(n_scoreable)))
+
+## ---- each draw's statistic as a p against its own set's null --------------
+## cnt = #{draws with |NES| >= this one}, within the set, counting itself.
+draw_p <- function(v, form) {
+  ok <- !is.na(v); n <- sum(ok); out <- rep(NA_real_, length(v))
+  if (!n) return(out)
+  r <- rank(v[ok], ties.method = "min")        # smallest |NES| -> rank 1
+  cnt <- n - r + 1L                            # how many are >= this one
+  out[ok] <- if (form == "A") cnt / n else (1 + cnt) / (1 + n)
+  out
+}
+
+## ---- the observed per-set p, on the same footing as the deposit -----------
+p_obs <- vapply(seq_along(sets), function(j) {
+  v <- M[, j]; ok <- !is.na(v); n <- sum(ok)
+  (1 + sum(v[ok] >= abs(obs$NES[j]))) / (1 + n)
+}, 0)
+
+## ---- the four candidate procedures ----------------------------------------
+cat("\ncomputing the four candidate conventions...\n")
+RES <- list()
+for (form in c("A", "C")) {
+  P <- apply(M, 2, draw_p, form = form)
+  minp <- suppressWarnings(apply(P, 1, min, na.rm = TRUE))
+  minp[!is.finite(minp)] <- NA_real_
+  for (ties in c("exclude", "include")) {
+    fw <- vapply(p_obs, function(po) {
+      cmp <- if (ties == "exclude") minp < po else minp <= po
+      (1 + sum(cmp, na.rm = TRUE)) / (1 + B)
+    }, 0)
+    RES[[paste(form, ties, sep = "/")]] <- fw
+  }
+  cat(sprintf("  form %s: per-draw minimum p, median %.5f, min %.5f\n",
+              form, stats::median(minp, na.rm = TRUE), min(minp, na.rm = TRUE)))
+}
+
+## ---- validate against the deposited table ---------------------------------
+if (is.na(dep) || !file.exists(dep)) {
+  cat("\nNo deposited table given, so nothing is validated and nothing is written.\n")
+  cat("Re-run with the path to setscores_568_deposit_2026-10-17.csv as the second argument.\n")
+} else {
+  tb <- utils::read.csv(dep, stringsAsFactors = FALSE)
+  i  <- match(sets, tb$pathway)
+  if (anyNA(i)) stop(sum(is.na(i)), " set(s) in the null are absent from the deposited table")
+  target <- as.numeric(tb$p_WY_minP_singlestep[i])
+
+  cat(sprintf("\n==== against the deposited p_WY_minP_singlestep, all %d sets ====\n", length(sets)))
+  cat(sprintf("%-12s %12s %12s %10s\n", "convention", "max |diff|", "median |diff|", "exact"))
+  best <- NA_character_
+  for (k in names(RES)) {
+    dd <- abs(RES[[k]] - target)
+    ex <- sum(dd < 1e-12)
+    cat(sprintf("%-12s %12.3e %12.3e %6d/%d\n", k, max(dd), stats::median(dd), ex, length(dd)))
+    if (ex == length(dd)) best <- k
+  }
+
+  cat("\n---- the four reported sets ----\n")
+  rep4 <- grep("^reported:", sets, value = TRUE)
+  cat(sprintf("%-24s %10s %s\n", "set", "deposited",
+              paste(sprintf("%12s", names(RES)), collapse = "")))
+  for (s in rep4) {
+    j <- match(s, sets)
+    cat(sprintf("%-24s %10.6f %s\n", s, target[j],
+                paste(sprintf("%12.6f", vapply(RES, function(z) z[j], 0)), collapse = "")))
+  }
+
+  if (is.na(best)) {
+    cat("\n*** NO convention reproduces the deposited column exactly. ***\n")
+    cat("Do not treat any column above as the paper's procedure, and do not\n")
+    cat("deposit this script as generating code until the difference is\n")
+    cat("understood. The likeliest causes, in order: the null draw set here is\n")
+    cat("not the one the 17 Oct table was built from; the per-set observed p is\n")
+    cat("computed on a different scoreable-draw denominator; or the conversion\n")
+    cat("inside a draw uses a null that excludes the observed data differently.\n")
+  } else {
+    cat(sprintf("\nREPRODUCED EXACTLY by convention %s, on all %d sets.\n", best, length(sets)))
+    cat("That is the paper's procedure, and this script is its generating code.\n")
+    fw <- RES[[best]]
+    out <- data.frame(pathway = sets, size = obs$size, NES = obs$NES,
+                      p_set = p_obs, p_WY_minP_singlestep = fw,
+                      stringsAsFactors = FALSE)
+    out <- out[order(out$p_set), ]
+    f <- file.path(d, "minimum_p_fwer.csv")
+    utils::write.csv(out, f, row.names = FALSE)
+    cat("written to ", f, "\n", sep = "")
+    cat(sprintf("\nfamily minimum: %.4f at %s\n", min(fw), sets[which.min(fw)]))
+    cat(sprintf("sets below 0.05 under the reported procedure: %d\n", sum(fw < 0.05)))
+  }
+}
+
+cat("\n---- the reading, fixed before the result was seen ----\n")
+cat("This script does not test a hypothesis. It reproduces a published column\n")
+cat("so that the column has generating code. If it reproduces, nothing about\n")
+cat("the paper changes. If it does not, the published family-wise values have\n")
+cat("no verified provenance and that has to be resolved before submission --\n")
+cat("it would not mean they are wrong, only that nothing here can confirm them.\n")
+```
+
 ## B1d — distinct fdr
 
 the FDR column on DISTINCT sets
@@ -241,10 +411,17 @@ Source: `B1d_distinct_fdr.R`
 ## B1d — the FDR column on DISTINCT sets
 ## ============================================================================
 ##
-## Why. 63 of the 565 sets in the correction family carry a member list
+## Why. 62 of the 568 sets in the correction family carry a member list
 ## identical to another set's under a different name. Two sets with the same
-## members are ONE test, so the family is 502 and the Benjamini-Hochberg
+## members are ONE test, so the family is 506 and the Benjamini-Hochberg
 ## calculation should run over that.
+##
+## COUNTS CORRECTED 3 Dec 2026. This header and the check below carried
+## 63/565/502, which predate the scoring table the manuscript now cites.
+## setscores_568_deposit_2026-10-17.csv has 568 rows, of which 113 sit in 51
+## member groups, leaving 62 redundant rows and 506 distinct tests. Both the
+## member-list grouping and this script's (size, NES, p_set) triple give 62.
+## The manuscript said 565/63/502 too, and was corrected in the same pass.
 ##
 ## THE DIRECTION IS NOT PREDICTABLE, and an earlier note in this project claimed
 ## it was. Duplicating a test duplicates its p-value, which raises BOTH the
@@ -265,8 +442,9 @@ Source: `B1d_distinct_fdr.R`
 ## Duplicates are identified WITHOUT the member lists. Two sets with the same
 ## members produce the same NES and the same per-set p by construction, so an
 ## identical (size, NES, p_set) triple identifies them. The count is checked
-## against the 63 the archive's MANIFEST records; if it disagrees, the script
-## stops rather than guess.
+## against the 62 the deposited scoring table records; if it disagrees, the
+## script says so and carries on, because the q it computes does not depend
+## on the expected count -- only on the duplicates it actually finds.
 ##
 ## Run against the scored table from the 10,000-draw run. No session objects
 ## needed beyond `paths`.
@@ -311,8 +489,8 @@ local({
   key <- paste(d$size, round(d$NES, 10), round(d$p_set, 10))
   dup <- sum(duplicated(key))
   cat(sprintf("distinct member lists: %d; redundant rows: %d\n", length(unique(key)), dup))
-  if (dup != 63)
-    cat(sprintf("  NOTE: the archive MANIFEST records 63 duplicate member lists, not %d.\n", dup),
+  if (dup != 62)
+    cat(sprintf("  NOTE: the deposited scoring table records 62 duplicate member lists, not %d.\n", dup),
         "  Proceeding, but reconcile this before quoting the corrected q.\n", sep = "")
 
   ## BH over one row per distinct member list, then written back to every row

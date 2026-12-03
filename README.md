@@ -16,7 +16,7 @@ proceeded.
 | `analysis/analysis_v17.Rmd` | the main analysis; produces the numbers reported in the paper |
 | `analysis/01_metagenomics_Sheba_Pitt.Rmd` | metagenome processing: metadata, microtable construction, filtering, QC |
 | `analysis/02_metaproteomics_Sheba_Pitt.Rmd` | metaproteome processing: FragPipe ingest, summarization, per- and cross-cohort DA, Unipept taxonomy |
-| `analysis/supplementary_analyses.Rmd` | 64 standalone briefs — robustness checks, controls, replications, reviewer questions |
+| `analysis/supplementary_analyses.Rmd` | 65 standalone briefs — robustness checks, controls, replications, reviewer questions |
 | `figures/figures_v2.Rmd` | figure generation |
 | `prespec/` | the six pre-specification records, each fixing an analysis and its reading before that analysis was run |
 | `tools/record_environment.R` | writes `package_versions.csv` and `sessionInfo.txt` for the 58 packages the documents use, and `renv.lock` for those plus their full dependency tree |
@@ -77,7 +77,7 @@ Two of the five render on a machine with neither the packages nor the data,
 and both were rendered that way to check it. `analysis_v17.Rmd` does because
 `RUN <- FALSE` sets `eval` for every chunk and each inline value falls back to
 the figure recorded beside it, so the narrative renders with the numbers it was
-written against. `supplementary_analyses.Rmd` does because all 64 chunks are
+written against. `supplementary_analyses.Rmd` does because all 65 chunks are
 `eval=FALSE`.
 
 The other three evaluate on render by design and need the packages and the
@@ -171,18 +171,18 @@ figure.
 
 ### The briefs do not knit in sequence
 
-`supplementary_analyses.Rmd` collects 64 analyses that were each written and run
+`supplementary_analyses.Rmd` collects 65 analyses that were each written and run
 as an independent script. They are not a pipeline, several are alternatives to
 one another, and each needs its own inputs. Every chunk is therefore
-`eval=FALSE` — verified, all 64. Chunks are named after their source scripts.
+`eval=FALSE` — verified, all 65. Chunks are named after their source scripts.
 
-`knitr::purl(..., documentation = 0)` gives you one 16,226-line file with no
+`knitr::purl(..., documentation = 0)` gives you one 16,396-line file with no
 chunk markers in it, which is not what you want. Either keep the markers:
 
 ```r
 knitr::purl("analysis/supplementary_analyses.Rmd", documentation = 1)
-# 16,354 lines, with a `## ----B12_sheba_coupling, eval=FALSE----` line
-# at the head of each of the 64 briefs
+# 16,526 lines, with a `## ----B12_sheba_coupling, eval=FALSE----` line
+# at the head of each of the 65 briefs
 ```
 
 or split them into one runnable file per brief:
@@ -199,14 +199,14 @@ for (s in open) {
 }
 ```
 
-That writes 64 files: 61 B-numbered, `B1_full_space_prep.R` through
+That writes 65 files: 62 B-numbered, `B1_full_space_prep.R` through
 `B57_covariate_series_footings.R`, and three that are not — `C1d_build_OP_new.R`,
 `C2_rescore_clade.R` and `S8_sheba_power.R`. Both routes were run against this
 repository and every file they produce parses.
 
-43 of the 64 are the script as it was run. Twenty-one carry changes made for this
-deposit; twenty of those change no computation, and the twenty-first is a fix
-described at the end of this section.
+43 of the 65 are the script as it was run. Twenty-two carry changes made for this
+deposit; twenty of those change no computation, and two are fixes described at
+the end of this section.
 
 Eight are corrections: dead or machine-specific paths rewritten to environment
 variables (`B20`, `B30_elinav_ingest`, `B30_elinav_run`, `B30_elinav_UC_run`,
@@ -220,8 +220,9 @@ computing one (`B12_sheba_coupling`, `B13b_sheba_family`,
 `B13c_sheba_family_sweep`, `B24_leading_edge`, `B26_rank_concordance`,
 `B27_what_leads`, `B42_sheba_share`, `B47_sheba_species`) — see below.
 
-Four are new in version 1.1.0 — `B54_ppi_survival`, `B55_prevalence_clade`,
-`B56_histology_sensitivity` and `B57_covariate_series_footings`. Each is the function as it was run, with its header
+Five are new in version 1.1.0 — `B1c_minimum_p_fwer`, `B54_ppi_survival`,
+`B55_prevalence_clade`, `B56_histology_sensitivity` and
+`B57_covariate_series_footings`. Each is the function as it was run, with its header
 rewritten for this deposit: the working copies are named for the review point
 that prompted them and refer to that correspondence, which is not what a reader
 of the archive needs. `B56` supplies the generating code for the two histology
@@ -231,10 +232,17 @@ covariate series, and reports every rung on all three footings -- Freedman-Lane,
 within-batch label permutation, and the parametric P off the same fit -- because
 the three disagree by enough to change which side of a threshold a value falls.
 
+`B1c` supplies the family-wise procedure the paper reports. `B1b` computes the
+maximum-statistic form, which is an audit quantity and a different number: on
+this family minimum-p gives 0.875 and 0.882 for the two chaperone sets where
+maximum-statistic gives 0.112 and 0.089. Until this version the reported
+procedure existed only in the deposited scoring table and in no code here.
+`B1c` refuses to write anything unless it reproduces that table exactly.
+
 No computation was changed in any of those twenty.
 
-The twentieth does change computation, and is the one change here that alters a
-result rather than a path or a printout. `B1b_full_space_score` took the
+Two change computation. The first is the one change here that alters a result
+rather than a path or a printout. `B1b_full_space_score` took the
 per-draw maximum with `max()` and no `na.rm`. A set that cannot be scored in a
 draw carries `NES = NA`, and one such cell poisons that draw's maximum, so the
 Westfall-Young null came back with `NA` entries and the script stopped. Measured
@@ -246,6 +254,13 @@ compute. It now reports the correction BOTH ways, which is the convention
 that scored as an anti-conservative sensitivity. **Versions 1.0.0 and 1.0.1 of
 this deposit ship the failing form**; they remain retrievable under their own
 DOIs and are not corrigible.
+
+The second is `B1d_distinct_fdr`, whose header and duplicate-count check carried
+63 duplicate member lists among 565 sets, leaving 502 distinct tests. The
+deposited scoring table has 568 sets, of which 113 sit in 51 member groups,
+leaving 62 redundant rows and 506 distinct tests; this script's own
+(size, NES, p_set) triple gives 62 as well. The q it computes never depended on
+the expected count, only on the duplicates it finds, so no published q moves.
 
 ## What the prose is, and is not
 
