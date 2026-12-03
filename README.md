@@ -176,12 +176,12 @@ as an independent script. They are not a pipeline, several are alternatives to
 one another, and each needs its own inputs. Every chunk is therefore
 `eval=FALSE` — verified, all 65. Chunks are named after their source scripts.
 
-`knitr::purl(..., documentation = 0)` gives you one 16,396-line file with no
+`knitr::purl(..., documentation = 0)` gives you one 16,420-line file with no
 chunk markers in it, which is not what you want. Either keep the markers:
 
 ```r
 knitr::purl("analysis/supplementary_analyses.Rmd", documentation = 1)
-# 16,526 lines, with a `## ----B12_sheba_coupling, eval=FALSE----` line
+# 16,550 lines, with a `## ----B12_sheba_coupling, eval=FALSE----` line
 # at the head of each of the 65 briefs
 ```
 
@@ -237,7 +237,13 @@ maximum-statistic form, which is an audit quantity and a different number: on
 this family minimum-p gives 0.875 and 0.882 for the two chaperone sets where
 maximum-statistic gives 0.112 and 0.089. Until this version the reported
 procedure existed only in the deposited scoring table and in no code here.
-`B1c` refuses to write anything unless it reproduces that table exactly.
+`B1c` refuses to write anything unless it reproduces that table exactly. Run on
+3 December 2026 against the 10,000-draw null, it reproduces
+`p_WY_minP_singlestep` exactly on all 568 sets, and recovers the family minimum
+of 0.7051 at `KO:K04043`. It does not reproduce the `_tiecount` audit columns,
+which differ from the reported column for 27 of the 568 sets by a convention
+applied earlier than anything this script varies; it says so rather than
+claiming them.
 
 No computation was changed in any of those twenty.
 

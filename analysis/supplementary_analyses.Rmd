@@ -279,6 +279,14 @@ Source: `B1c_minimum_p_fwer.R`
 ##   Rscript B1c_minimum_p_fwer.R final_run/nulls_pitt_full \
 ##           "../../Papers/In_prep/ICB_melanoma_metaproteomics/setscores_568_deposit_2026-10-17.csv"
 ##
+## RESULT, 3 Dec 2026, against final_run/nulls_pitt_full (10,000 draws, 568
+## sets): convention A reproduces p_WY_minP_singlestep EXACTLY on all 568 sets,
+## to 4.4e-16. Family minimum 0.7051 at KO:K04043, which is the value the
+## deposit's README states. No set falls below 0.05. Both outer tie variants of
+## form A match, because no draw's minimum ever ties an observed p; see the note
+## the script prints about the deposited _tiecount columns, which are a
+## different quantity and are not reproduced here.
+##
 ## Memory: the |NES| matrix is draws x sets, about 45 MB at 10,000 x 568.
 ## ============================================================================
 
@@ -350,15 +358,16 @@ if (is.na(dep) || !file.exists(dep)) {
 
   cat(sprintf("\n==== against the deposited p_WY_minP_singlestep, all %d sets ====\n", length(sets)))
   cat(sprintf("%-12s %12s %12s %10s\n", "convention", "max |diff|", "median |diff|", "exact"))
-  best <- NA_character_
+  exact <- character(0)
   for (k in names(RES)) {
     dd <- abs(RES[[k]] - target)
     ex <- sum(dd < 1e-12)
     cat(sprintf("%-12s %12.3e %12.3e %6d/%d\n", k, max(dd), stats::median(dd), ex, length(dd)))
-    if (ex == length(dd)) best <- k
+    if (ex == length(dd)) exact <- c(exact, k)
   }
+  best <- if (length(exact)) exact[1] else NA_character_
 
-  cat("\n---- the four reported sets ----\n")
+  cat("\n---- the reported sets ----\n")
   rep4 <- grep("^reported:", sets, value = TRUE)
   cat(sprintf("%-24s %10s %s\n", "set", "deposited",
               paste(sprintf("%12s", names(RES)), collapse = "")))
@@ -377,8 +386,23 @@ if (is.na(dep) || !file.exists(dep)) {
     cat("computed on a different scoreable-draw denominator; or the conversion\n")
     cat("inside a draw uses a null that excludes the observed data differently.\n")
   } else {
-    cat(sprintf("\nREPRODUCED EXACTLY by convention %s, on all %d sets.\n", best, length(sets)))
+    cat(sprintf("\nREPRODUCED EXACTLY on all %d sets by: %s\n",
+                length(sets), paste(exact, collapse = ", ")))
     cat("That is the paper's procedure, and this script is its generating code.\n")
+    if (length(exact) > 1) {
+      cat("\nMore than one convention reproduces it, so they are not distinguishable\n")
+      cat("on this data and the choice between them is not evidence of anything.\n")
+      if (all(c("A/exclude", "A/include") %in% exact))
+        cat("  Specifically: no draw's minimum p ever exactly equals a set's observed\n",
+            "  p, so excluding or including ties gives the same count. Note that this\n",
+            "  is NOT the distinction the deposited _tiecount columns draw -- those\n",
+            "  differ from the reported column for 27 of the 568 sets, and neither\n",
+            "  variant here reproduces them. Whatever convention produced the\n",
+            "  _tiecount columns operates earlier, most likely in how ties are broken\n",
+            "  when a draw's statistic is ranked against its own set's null. Those are\n",
+            "  audit columns, not reported ones, so no published value depends on it,\n",
+            "  but this script does not reproduce them and does not claim to.\n", sep = "")
+    }
     fw <- RES[[best]]
     out <- data.frame(pathway = sets, size = obs$size, NES = obs$NES,
                       p_set = p_obs, p_WY_minP_singlestep = fw,
