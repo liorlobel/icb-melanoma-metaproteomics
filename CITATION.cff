@@ -44,7 +44,7 @@ keywords:
   - gut microbiome
   - immune checkpoint blockade
   - melanoma
-version: "1.1.0"
+version: "1.2.0"
 date-released: "2026-12-03"
 # repository-code and doi are filled in when the repository is created and the
 # Zenodo DOI is reserved. Zenodo reads this file, so leaving them out means the
