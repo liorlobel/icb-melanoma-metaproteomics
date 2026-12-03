@@ -16501,3 +16501,293 @@ histology_block <- function(OP, chap_frac_of, chap_new, ribo_new, RESP_LEVELS,
   invisible(out)
 }
 ```
+
+## B57 — covariate series, three footings
+
+every rung of the SI covariate series computed on all three footings, with the provenance of each published value
+
+Source: `B57_covariate_series_footings.R`
+
+```{r B57_covariate_series_footings, eval=FALSE}
+## B57 - the covariate series on all three footings, and the provenance of
+##       each published rung.
+##
+## WHY THIS EXISTS. The Supplementary Information quotes a series of adjusted
+## chaperone- and ribosomal-share coefficients. Only one rung of that series --
+## the acid-suppression rung of analysis_v17.Rmd section 14b -- had generating
+## code anywhere in the tree. Regimen, histology, immune-related adverse event,
+## the three- and four-covariate rungs, the six single-covariate rungs and the
+## whole ribosomal series appeared in no script, log or knit. They could not be
+## re-derived from source, so they are rebuilt here.
+##
+## AND THE FOOTINGS DISAGREE BY ENOUGH TO MATTER:
+##   section 14b (Freedman-Lane, B = 2000):      unadjusted -0.1893, p 0.0235
+##   section 8e  (label permutation, B = 10000): unadjusted -0.1893, p 0.0258
+## plus the parametric p off the same fit, which is a third value again. Every
+## rung is therefore computed all three ways, and Part C reports which footing
+## each published number is actually on. That check found four statistics
+## elsewhere in the Methods to be parametric P values in a paper whose stated
+## frame is the within-batch permutation; see brief B56.
+##
+## PART A validates the Freedman-Lane implementation against section 14b's
+## knitted output. If Part A does not reproduce, Part B is not to be trusted --
+## stop there. Part A uses no sample-to-patient bridge and does not need one.
+##
+## HOW TO RUN. Inside the analysis_v17 environment, after OP, chap_new,
+## ribo_new and chap_frac_of exist (that is, after section 8e):
+##     source("B57_covariate_series_footings.R")
+##
+## The weight column of the clinical file is labelled kg and holds POUNDS. The
+## conversion below is deliberate; do not reverse it on the authority of the
+## column name.
+## ---------------------------------------------------------------------------
+
+ROSTER <- file.path(paths$out_dir, "B41_supp_tables", "supp_data_sample_metadata.csv")
+CLIN   <- "lior_new2.csv"
+B_FL <- 2000L; B_LP <- 10000L; SEED <- 7401L
+## Part A must stay at B_FL = 2000 to reproduce §14b's knitted output. The
+## sweep in Parts B and C needs a tighter Monte Carlo interval than 2,000
+## draws give (about +/-0.006 at p = 0.03), or Freedman-Lane and label
+## permutation cannot be told apart. Costs a few minutes.
+B_FL_SWEEP <- 10000L
+MF1640_SAMPLE <- "TMT8_126"     # the row whose clinical fields the 24 Nov patch filled
+
+stopifnot(is.function(chap_frac_of), exists("OP"),
+          is.character(chap_new), is.character(ribo_new))
+
+yn <- function(x) {
+  v <- trimws(toupper(as.character(x)))
+  dplyr::case_when(v %in% c("1","Y","YES","TRUE")  ~ 1L,
+                   v %in% c("0","N","NO","FALSE")  ~ 0L,
+                   TRUE                            ~ NA_integer_)
+}
+
+## ---- the two tests -------------------------------------------------------
+## Freedman-Lane, residuals of the reduced model permuted within plex.
+## Body copied from §14b's fl14() so the two are the same test.
+fl <- function(dat, covars, seed, B = B_FL) {
+  dat <- dat[stats::complete.cases(dat[, c("frac","Mixture","resp",covars)]), , drop = FALSE]
+  dat <- droplevels(dat)
+  rhs  <- paste(c("Mixture", covars), collapse = " + ")
+  full <- lm(as.formula(paste("qlogis(frac) ~", rhs, "+ resp")), data = dat)
+  red  <- lm(as.formula(paste("qlogis(frac) ~", rhs)), data = dat)
+  obs  <- coef(summary(full))["respR", 1]
+  e <- residuals(red); f <- fitted(red); set.seed(seed)
+  nl <- replicate(B, {
+    dd <- dat
+    dd$.y <- f + e[ave(seq_along(e), dat$Mixture, FUN = sample)]
+    coef(summary(lm(as.formula(paste(".y ~", rhs, "+ resp")), data = dd)))["respR", 1]
+  })
+  c(n = nrow(dat), est = obs, se = coef(summary(full))["respR", 2],
+    p = (1 + sum(abs(nl) >= abs(obs))) / (1 + B),
+    ## the parametric P off the same fit: deterministic, so it cannot move
+    ## between runs, and it is the third footing a published number could be on
+    p_param = coef(summary(full))["respR", 4],
+    mc_lo = stats::binom.test(sum(abs(nl) >= abs(obs)), B)$conf.int[1],
+    mc_hi = stats::binom.test(sum(abs(nl) >= abs(obs)), B)$conf.int[2])
+}
+
+## Within-plex label permutation, as §8e's perm_share().
+lp <- function(dat, covars, seed = SEED, B = B_LP) {
+  dat <- dat[stats::complete.cases(dat[, c("frac","Mixture","resp",covars)]), , drop = FALSE]
+  dat <- droplevels(dat)
+  rhs <- paste(c("Mixture", covars), collapse = " + ")
+  f   <- as.formula(paste("qlogis(frac) ~", rhs, "+ resp"))
+  m   <- lm(f, data = dat); co <- coef(summary(m))
+  obs <- co["respR", 1]
+  X <- model.matrix(f, data = dat); y <- qlogis(dat$frac)
+  j <- which(colnames(X) == "respR"); isR <- X[, j]
+  mixi <- split(seq_len(nrow(dat)), dat$Mixture)
+  set.seed(seed); nl <- numeric(B)
+  for (b in seq_len(B)) {
+    z <- isR; for (g in mixi) z[g] <- sample(isR[g])
+    Xb <- X; Xb[, j] <- z; nl[b] <- coef(lm.fit(Xb, y))[j]
+  }
+  c(n = nrow(dat), est = obs, se = co["respR", 2],
+    p = (1 + sum(abs(nl) >= abs(obs))) / (1 + B),
+    p_param = co["respR", 4],
+    mc_lo = stats::binom.test(sum(abs(nl) >= abs(obs)), B)$conf.int[1],
+    mc_hi = stats::binom.test(sum(abs(nl) >= abs(obs)), B)$conf.int[2])
+}
+
+## ---- covariate sources ---------------------------------------------------
+r <- utils::read.csv(ROSTER, stringsAsFactors = FALSE, na.strings = c("NA",""))
+r <- r[grepl("Pitt", r$cohort), ]
+if (anyDuplicated(r$sample))
+  warning("duplicate sample keys in the roster subset; pick() takes the first")
+pick <- function(col) stats::setNames(as.character(r[[col]]), as.character(r$sample))
+
+cl <- utils::read.csv(CLIN, stringsAsFactors = FALSE, check.names = FALSE)
+cl$sample <- paste(trimws(cl$plex), trimws(cl$channel), sep = "_")
+num <- function(col) stats::setNames(suppressWarnings(as.numeric(cl[[col]])), cl$sample)
+chr <- function(col) stats::setNames(trimws(as.character(cl[[col]])), cl$sample)
+
+attach_covars <- function(set) {
+  d <- chap_frac_of(OP, set)
+  d <- d[d$frac > 0 & d$frac < 1, ]
+  d$Mixture <- droplevels(factor(d$Mixture))
+  d$resp    <- factor(as.character(d$resp), levels = RESP_LEVELS)
+  s <- as.character(d$sample)
+  ## the four clinical covariates, from the corrected roster
+  d$reg2 <- factor(ifelse(pick("Treatment_regimen")[s] == "anti-PD1+anti-CTLA4",
+                          "PD1+CTLA4", "PD1"), levels = c("PD1","PD1+CTLA4"))
+  d$ppi  <- factor(yn(pick("PPI_H2RA")[s]))
+  d$irae <- factor(yn(pick("irAE")[s]))
+  hr <- pick("Histology")[s]
+  d$hist2 <- factor(ifelse(is.na(hr), NA,
+                    ifelse(hr == "MELANOMA", "cutaneous", "non-cutaneous")),
+                    levels = c("cutaneous","non-cutaneous"))
+  ## the six new covariates, from lior_new2.csv
+  d$age   <- num("Age.at.treatment.start")[s]
+  d$wkg   <- num("Weight..kg.")[s] * 0.45359237   # column holds POUNDS
+  d$ldh   <- num("LDH.at.baseline")[s]
+  d$ecog  <- factor(chr("ECOG")[s])
+  d$braf  <- factor(chr("BRAF.status")[s])
+  d$prior <- factor(chr("Prior.therapy")[s])
+  d
+}
+
+## =========================================================================
+## PART A -- validate fl() against §14b, with no bridge
+## =========================================================================
+cat("\n==== PART A: validate fl() against §14b's knitted output ====\n")
+cat("A1: the unadjusted rung needs no covariate at all.\n")
+cat("A2: the ppi rung, with MF1640 (", MF1640_SAMPLE, ") forced back to blank --\n", sep = "")
+cat("    the state Lior_UPF_data.csv was in when §14b was knitted.\n\n")
+
+dA <- attach_covars(chap_new)
+a1 <- fl(dA, character(0), 7401)
+
+dA2 <- dA
+dA2$ppi[as.character(dA2$sample) == MF1640_SAMPLE] <- NA
+dA2$ppi <- droplevels(dA2$ppi)
+a2 <- fl(dA2, "ppi", 7402)
+
+A <- rbind(none = a1, ppi = a2)
+print(round(A, 4))
+cat("\n§14b knitted:  none  n 55  est -0.1893  se 0.0839  p 0.0235\n")
+cat(  "               ppi   n 41  est -0.2302  se 0.1185  p 0.0575\n")
+okA <- isTRUE(all.equal(unname(round(A["none","est"], 4)), -0.1893, tolerance = 1e-3)) &&
+       isTRUE(all.equal(unname(round(A["ppi", "est"], 4)), -0.2302, tolerance = 1e-3))
+cat(sprintf("\n  estimates reproduce: %s\n",
+            if (okA) "YES" else "NO -- STOP, do not use Part B"))
+cat("  (p may differ in the 3rd decimal: 2,000 draws)\n")
+
+## =========================================================================
+## PART B -- the full series on the corrected metadata, both schemes
+## =========================================================================
+cat("\n==== PART B: full series, corrected roster ====\n")
+
+RUNGS <- list(
+  none         = character(0),
+  reg          = "reg2",
+  ppi          = "ppi",
+  hist         = "hist2",
+  irae         = "irae",
+  reg_ppi_hist = c("reg2","ppi","hist2"),
+  all_four     = c("reg2","ppi","hist2","irae"),
+  age          = "age",
+  weight       = "wkg",
+  ecog         = "ecog",
+  ldh          = "ldh",
+  braf         = "braf",
+  prior        = "prior"
+)
+
+series <- function(set, setname) {
+  d <- attach_covars(set)
+  out <- NULL
+  for (k in names(RUNGS)) {
+    cv <- RUNGS[[k]]
+    dd <- d[stats::complete.cases(d[, c("frac","Mixture","resp",cv)]), , drop = FALSE]
+    drop <- cv[vapply(cv, function(v)
+                 length(unique(dd[[v]][!is.na(dd[[v]])])) < 2L, TRUE)]
+    keep <- setdiff(cv, drop)
+    a <- fl(d, keep, SEED, B = B_FL_SWEEP); b <- lp(d, keep)
+    out <- rbind(out, data.frame(
+      set = setname, rung = k, n = a[["n"]],
+      est_FL = a[["est"]], se_FL = a[["se"]], p_FL = a[["p"]],
+      est_LP = b[["est"]], p_LP = b[["p"]],
+      p_param = b[["p_param"]],
+      lp_lo = b[["mc_lo"]], lp_hi = b[["mc_hi"]],
+      fl_lo = a[["mc_lo"]], fl_hi = a[["mc_hi"]],
+      dropped = if (length(drop)) paste(drop, collapse = ",") else ""))
+  }
+  out
+}
+
+RES <- rbind(series(chap_new, "chaperone"), series(ribo_new, "ribosomal"))
+print(RES, row.names = FALSE, digits = 4)
+
+## =========================================================================
+## PART C -- PROVENANCE. Which test is each published number actually on?
+## =========================================================================
+## Added 3 Dec 2026. Three findings now say a quoted statistic here cannot be
+## assumed to come from the test the surrounding prose names:
+##   25 Nov  the SI covariate series is label permutation, not Freedman-Lane
+##    3 Dec  four histology statistics in Methods were PARAMETRIC P values
+##    3 Dec  the main text carried P = 0.163 where the pipeline gives 0.116
+## So every rung is checked against all three footings and the answer printed.
+##
+## HOW THE TEST WORKS. The observed coefficient is the same under all three --
+## they share one lm -- so a coefficient that moves means the DATA moved, and
+## that is reported separately and loudly. What distinguishes the footings is
+## the P. The two permutation Ps get a Monte Carlo interval from the exceedance
+## count, and the parametric P is exact, so a published value can be attributed
+## by asking which it is consistent with. Where two footings agree to the
+## printed precision the rung is undetermined, which is an honest answer.
+
+PUBLISHED <- data.frame(
+  set  = c(rep("chaperone", 8), rep("ribosomal", 3)),
+  rung = c("none","reg","ppi","hist","irae","reg_ppi_hist","all_four","age",
+           "none","reg","reg_ppi_hist"),
+  est  = c(-0.189,-0.162,-0.230,-0.236,-0.237,-0.227,-0.206,-0.186,
+           -0.173,-0.155,-0.205),
+  p    = c( 0.026, 0.058, 0.046, 0.033, 0.023, 0.059, 0.072, 0.028,
+               NA,  0.032, 0.047),
+  stringsAsFactors = FALSE)
+## Source: SUPPLEMENTARY_INFORMATION_v15_LL_tracked.docx, "Clinical covariates
+## and a fixed-landmark response definition". Update this table whenever that
+## paragraph changes, or the verdicts below silently describe an old draft.
+
+TOL <- 0.00075   # the SI prints these to three decimals; 0.0005 is the half-unit,
+                 # widened so a value sitting exactly on the boundary is not missed
+
+cat("\n==== PART C: provenance of each published rung ====\n")
+cat(sprintf("%-10s %-13s %9s %9s %9s %9s %9s  %s\n",
+            "set","rung","pub est","pub P","P_LP","P_FL","P_param","verdict"))
+for (i in seq_len(nrow(PUBLISHED))) {
+  pr <- PUBLISHED[i, ]
+  row <- RES[RES$set == pr$set & RES$rung == pr$rung, ]
+  if (!nrow(row)) { cat(sprintf("%-10s %-13s  no matching rung in RES\n", pr$set, pr$rung)); next }
+  moved <- abs(row$est_LP - pr$est) > 0.0015
+  if (is.na(pr$p)) {
+    verdict <- "no P published for this rung"
+  } else {
+    is_lp <- pr$p >= row$lp_lo - TOL && pr$p <= row$lp_hi + TOL
+    is_fl <- pr$p >= row$fl_lo - TOL && pr$p <= row$fl_hi + TOL
+    is_pa <- abs(pr$p - row$p_param) <= TOL
+    hits  <- c("label permutation","Freedman-Lane","parametric")[c(is_lp, is_fl, is_pa)]
+    verdict <- if (length(hits) == 1L) hits
+               else if (length(hits) == 0L) "<-- matches NO footing"
+               else paste0("ambiguous: ", paste(hits, collapse = " / "))
+  }
+  if (moved) verdict <- paste("<-- ESTIMATE MOVED; the data changed.", verdict)
+  cat(sprintf("%-10s %-13s %9.3f %9s %9.4f %9.4f %9.4f  %s\n",
+              pr$set, pr$rung, pr$est,
+              if (is.na(pr$p)) "-" else sprintf("%.3f", pr$p),
+              row$p_LP, row$p_FL, row$p_param, verdict))
+}
+cat("\nReading. A rung on 'label permutation' is consistent with what the\n")
+cat("Methods and the SI say the test is. A rung on 'parametric' or on\n")
+cat("'Freedman-Lane' is not, and the number should be replaced with the label\n")
+cat("permutation value rather than the prose being changed to match it --\n")
+cat("the permutation test is the paper's stated frame everywhere else.\n")
+cat("'ambiguous' means the footings agree to three decimals here; nothing to do.\n")
+cat("'matches NO footing' means the published number came from neither this\n")
+cat("data nor these tests: find out where it came from before submitting.\n")
+
+cat(sprintf("\nchannels with no acid-suppression record now: %d of %d\n",
+            sum(is.na(dA$ppi)), nrow(dA)))
+cat("\nNOTE: weight is converted from the mislabelled kg column, which holds pounds.\n")
+```
